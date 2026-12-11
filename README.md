@@ -7,14 +7,16 @@ Stateless, Zero-Knowledge E2EE Hub Relay server with a lightweight metadata Admi
   - `--host-token` *(required, auto-generated if omitted)*: Authorizes Runtime Hosts (`@justfeng/hh-hub-connector`) to register on `/v1/relay/host`, preventing unauthorized Hosts from using your private Hub.
   - `--admin-token` *(required, auto-generated if omitted)*: Protects `/admin` dashboard and `/api/hosts/:hostId/disconnect`.
   - Client authentication is enforced end-to-end by the Runtime Host via one-time QR pairing codes and `Ed25519` device keys (unknown `hostId`s are immediately rejected with `503 host_offline` plus per-IP rate limiting).
+- **Heartbeat & Zombie Reaper**: Runs a 20-second server-side WebSocket `ping/pong` heartbeat on every connected Host tunnel and terminates dead/sleeping sockets automatically so offline Hosts are never reported as online ghosts.
+- **Lightweight Online Status Probe**: Exposes `GET /v1/relay/host-status?hostId=<hostId>` returning only `{ ok, hostId, online }` so paired clients can poll Host availability cheaply without sending RPCs.
 - **Native HTTPS/WSS**: Built-in `--cert` and `--key` support — deploy directly on any port without Nginx.
 
 ## Dependencies
 
 - **Runtime Dependency**: `ws` (`8.22.0`), Node.js `>= 22`.
 - **Used Together With**:
-  - Host plugin: `@justfeng/hh-hub-connector` (`>=0.1.3`)
-  - Transport protocol: `@justfeng/hh-secure-transport` (`>=0.1.2`)
+  - Host plugin: `@justfeng/hh-hub-connector` (`>=0.1.4`)
+  - Transport protocol: `@justfeng/hh-secure-transport` (`>=0.1.3`)
   - Client UI: `hi-harness-mobile-hub-client-demo`
 
 ## Startup & Deployment
@@ -49,8 +51,9 @@ npx @justfeng/hh-hub-relay \
 ### Endpoints
 
 - `GET /health` — Public health & connected-host count
+- `GET /v1/relay/host-status?hostId=<hostId>` — Lightweight Host online boolean probe (`{ ok, hostId, online }`, CORS-enabled)
 - `GET /admin` — Metadata-only Admin Dashboard (requires `Admin Token`)
-- `WS /v1/relay/host?hostId=<hostId>&token=<hostToken>` — Outbound Host tunnel
+- `WS /v1/relay/host?hostId=<hostId>&token=<hostToken>` — Outbound Host tunnel (with 20s heartbeat)
 - `POST /v1/relay/rpc` — Opaque E2EE RPC forwarding (CORS-enabled)
 - `WS /v1/relay/stream?hostId=<hostId>&deviceId=<deviceId>` — Opaque E2EE sync stream forwarding
 
