@@ -45,6 +45,7 @@ export async function startHubRelayServer({
   allowOpenHost = false,
   allowOpenAdmin = false,
   maxRequestsPerMinute = 300,
+  heartbeatMs = 20_000,
   onWireFrame,
 } = {}) {
   const effectiveHostToken =
@@ -180,7 +181,7 @@ export async function startHubRelayServer({
     }
 
     if (req.method === 'GET' && reqUrl.pathname === '/health') {
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(
         JSON.stringify({
           ok: true,
@@ -191,6 +192,21 @@ export async function startHubRelayServer({
           hostAuthRequired: Boolean(effectiveHostToken),
         }),
       );
+      return;
+    }
+
+    // Lightweight online probe for paired clients (returns only online boolean for the queried hostId).
+    if (req.method === 'GET' && reqUrl.pathname === '/v1/relay/host-status') {
+      const hostId = reqUrl.searchParams.get('hostId') ?? '';
+      if (!/^[a-f0-9]{16,64}$/i.test(hostId)) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'invalid_host_id' }));
+        return;
+      }
+      const entry = hostEntries.get(hostId);
+      const online = Boolean(entry && entry.ws.readyState === entry.ws.OPEN);
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ok: true, hostId, online }));
       return;
     }
 
@@ -346,6 +362,7 @@ export async function startHubRelayServer({
         const entry = {
           ws,
           ip,
+          alive: true,
           connectedAt: now,
           lastSeenAt: now,
           rpcCount: prev?.rpcCount ?? 0,
@@ -355,14 +372,29 @@ export async function startHubRelayServer({
         };
         hostEntries.set(hostId, entry);
 
+        ws.on('pong', () => {
+          entry.alive = true;
+          entry.lastSeenAt = Date.now();
+        });
+
         ws.on('message', (raw) => {
           const text = String(raw);
+          entry.alive = true;
           entry.lastSeenAt = Date.now();
           onWireFrame?.('host_ws', text);
           let packet;
           try {
             packet = JSON.parse(text);
           } catch {
+            return;
+          }
+          if (packet.kind === 'ping') {
+            if (ws.readyState === ws.OPEN) {
+              ws.send(JSON.stringify({ kind: 'pong', ts: packet.ts ?? Date.now() }));
+            }
+            return;
+          }
+          if (packet.kind === 'pong') {
             return;
           }
           if (packet.kind === 'rpc_res' && packet.reqId) {
@@ -464,6 +496,30 @@ export async function startHubRelayServer({
     socket.destroy();
   });
 
+  const heartbeatTimer =
+    heartbeatMs > 0
+      ? setInterval(() => {
+          for (const [hostId, entry] of [...hostEntries.entries()]) {
+            if (!entry.alive) {
+              hostEntries.delete(hostId);
+              try {
+                entry.ws.terminate();
+              } catch {}
+              continue;
+            }
+            entry.alive = false;
+            try {
+              if (entry.ws.readyState === entry.ws.OPEN) entry.ws.ping();
+            } catch {
+              hostEntries.delete(hostId);
+              try {
+                entry.ws.terminate();
+              } catch {}
+            }
+          }
+        }, heartbeatMs)
+      : null;
+
   await new Promise((resolveListen) => server.listen(port, host, resolveListen));
   const addr = server.address();
   const scheme = tls ? 'https' : 'http';
@@ -477,6 +533,7 @@ export async function startHubRelayServer({
     adminToken: effectiveAdminToken || null,
     stats: statsSnapshot,
     async close() {
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
       for (const p of pendingRpcs.values()) {
         clearTimeout(p.timer);
         p.reject(new Error('hub_closed'));

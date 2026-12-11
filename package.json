@@ -1,6 +1,6 @@
 {
   "name": "@justfeng/hh-hub-relay",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Stateless Zero-Knowledge Hub Relay server with metadata Admin Dashboard for @justfeng/hh-secure-transport",
   "license": "Apache-2.0",
   "type": "module",
